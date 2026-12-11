@@ -134,7 +134,7 @@ td select{padding:4px 6px}
 .muted{color:var(--muted)}
 .small{font-size:13px}
 .th{display:inline-flex;align-items:center;justify-content:center;min-width:42px;padding:2px 7px;border-radius:7px;font-family:var(--cond);font-weight:700;font-size:14px;background:#263049;color:#cfd7ea}
-.th.t18,.th.t17{background:#3b2b4d;color:#e7cff5}.th.t16,.th.t15{background:#2c3b52;color:#cde0ff}.th.t14,.th.t13{background:#2a4440;color:#c9f1e4}.th.t12,.th.t11{background:#45391f;color:#f6e1b0}
+.th.t20,.th.t19{background:#4d2b2b;color:#ffd6c9}.th.t18,.th.t17{background:#3b2b4d;color:#e7cff5}.th.t16,.th.t15{background:#2c3b52;color:#cde0ff}.th.t14,.th.t13{background:#2a4440;color:#c9f1e4}.th.t12,.th.t11{background:#45391f;color:#f6e1b0}
 .pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;font-size:12.5px;font-weight:700;border:1px solid transparent;white-space:nowrap}
 .pill.ok{background:rgba(76,194,122,.13);color:var(--ok);border-color:rgba(76,194,122,.3)}
 .pill.warn{background:rgba(239,138,60,.13);color:var(--warn);border-color:rgba(239,138,60,.3)}
@@ -377,7 +377,7 @@ function starsHTML(n,max=3){n=n??0;let s='';for(let i=0;i<max;i++)s+=i<n?'<b>★
 function other(id){return id==='main'?'academy':'main'}
 
 function defaultClan(kind){
-  return {v:1,settings:{name:kind==='main'?'Mój klan':'Moja Akademia',tag:'',strikeLimit:3,strikeDays:30,minDon:300,cgTarget:4000,raidAttacks:6,maxTH:18,minTH:kind==='main'?14:8,inactiveDays:7},
+  return {v:1,settings:{name:kind==='main'?'Mój klan':'Moja Akademia',tag:'',strikeLimit:3,strikeDays:30,minDon:300,cgTarget:4000,raidAttacks:6,maxTH:19,minTH:kind==='main'?14:8,inactiveDays:7},
     members:[],war:null,cwl:newCwl(),cwlArchive:[],strikes:[],games:{season:monthKey(),pts:{}},raid:{week:todayISO(),att:{},gold:{}},
     rules:kind==='main'?defaultRules():defaultRulesAcademy(),todos:[]};
 }
@@ -721,7 +721,7 @@ function applySyncClan(id,c,sc,gen){
   (sc.members||[]).forEach(p=>{
     const t=normTag(p.tag);seen.add(t);const m=byTag[t]||newMember(p,'active');
     m.name=p.name||m.name;m.tag=p.tag;m.role=p.role||m.role;m.status='active';
-    if(p.th)m.th=p.th;if(p.heroes)m.heroes=Object.assign({},m.heroes,p.heroes);if(p.warPref)m.warPref=p.warPref;
+    if(p.th){m.th=p.th;if(p.th>(st.maxTH||0))st.maxTH=p.th}if(p.heroes)m.heroes=Object.assign({},m.heroes,p.heroes);if(p.warPref)m.warPref=p.warPref;
     m.don=p.don||0;m.rec=p.rec||0;if(p.lastActive)m.lastSeen=p.lastActive.slice(0,10);m.quietSince=p.lastActive?null:(p.quietSince||null);
   });
   if((sc.members||[]).length)c.members.forEach(m=>{if(m.tag&&m.status!=='left'&&!seen.has(normTag(m.tag)))m.status='left'});
@@ -780,6 +780,7 @@ function applySyncClan(id,c,sc,gen){
 function syncNote(id){
   const sy=S.sync;if(!sy)return '';const sc=sy.clans&&sy.clans[id];if(!sc)return '';
   if(!sc.ok)return `<span class="pill bad">Synchronizacja: ${esc(sc.error||'błąd')}</span>`;
+  if(sc.stale)return `<span class="pill warn" title="${esc(sc.error||'')}">● Gra chwilowo niedostępna – dane z ${fmtDT(sc.staleSince)}</span>`;
   const age=Date.now()-new Date(sy.generatedAt).getTime();
   const warn=[sc.warError,sc.cwlError,sc.raidError].filter(Boolean);
   return `<span class="pill ${age>3*36e5?'warn':'ok'}">● Dane z gry: ${fmtDT(sy.generatedAt)}</span>${warn.map(x=>` <span class="pill warn">${esc(x)}</span>`).join('')}`;

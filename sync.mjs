@@ -43,7 +43,12 @@ async function api(path) {
     try {
       r = await fetch(BASE + path, { headers: { Authorization: 'Bearer ' + KEY, Accept: 'application/json' } });
     } catch (e) { last = e; await sleep(1500 * (i + 1)); continue; }
-    if (r.status === 429 || r.status >= 500) { last = new Error('HTTP ' + r.status); await sleep(2000 * (i + 1)); continue; }
+    if (r.status === 429 || r.status >= 500) {
+      const b = await r.json().catch(() => ({}));
+      last = new Error(b.reason === 'inMaintenance' ? 'Przerwa techniczna w Clash of Clans' : 'HTTP ' + r.status);
+      last.maint = b.reason === 'inMaintenance';
+      await sleep(2000 * (i + 1)); continue;
+    }
     const body = await r.json().catch(() => ({}));
     if (!r.ok) {
       const e = new Error(explain(r.status, body.reason, body.message));
@@ -51,7 +56,9 @@ async function api(path) {
     }
     return body;
   }
-  throw new Error('API Clash of Clans nie odpowiada (' + (last && last.message) + ')');
+  const e = new Error(last && last.maint ? 'Przerwa techniczna w Clash of Clans' : 'API Clash of Clans chwilowo nie odpowiada (' + (last && last.message) + ')');
+  e.transient = true;                    // awaria po stronie gry – nie nasz błąd
+  throw e;
 }
 function explain(status, reason, message) {
   if (reason === 'accessDenied.invalidIp') return 'Klucz API ma zły adres IP – ustaw 45.79.218.79 na developer.clashofclans.com';
@@ -281,8 +288,20 @@ async function syncClan(id, tag, state) {
         lineup: r.lineup.map(x => ({ tag: x.tag, th: x.th, pos: x.pos, s: x.s, d: x.d, t: x.t, at: x.at })) }) };
       const seasons = Object.keys(arch).sort();
       while (seasons.length > KEEP_CWL_SEASONS) delete arch[seasons.shift()];
+      state.lastCwl[id] = out.cwl;                 // pełny stan sezonu – do pokazania po zakończeniu ligi
     }
   } catch (e) { if (e.status !== 404) out.cwlError = e.message; }
+  // Po CWL gra przestaje pokazywać grupę ligową (szczególnie gdy klan od razu wejdzie w zwykłą wojnę).
+  // Do końca miesiąca pokazujemy więc ostatni zapisany stan sezonu jako zakończony.
+  if (!out.cwl) {
+    const last = state.lastCwl[id];
+    if (last && last.season === monthKey(NOW)) out.cwl = { ...last, state: 'ended', archived: true };
+    else {
+      const arch = (state.cwlSeasons[id] || {})[monthKey(NOW)];
+      if (arch) out.cwl = { season: monthKey(NOW), state: 'ended', archived: true, size: arch.size,
+        rounds: arch.rounds.map(r => r && { ...r, state: r.state || (r.result ? 'warEnded' : 'inWar'), don: {}, lineup: r.lineup.map(x => ({ name: '', ...x })) }) };
+    }
+  }
 
   // --- Raid Weekend ---
   try {
@@ -358,7 +377,7 @@ function stateStringify(st) {
   const keys = Object.keys(st);
   keys.forEach((k, i) => {
     const v = st[k]; const end = i < keys.length - 1 ? ',' : '';
-    if (v && typeof v === 'object' && !Array.isArray(v) && ['players', 'snap', 'ever', 'atk', 'don', 'cwlWars', 'scout'].includes(k)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && ['players', 'snap', 'ever', 'atk', 'don', 'cwlWars', 'scout', 'lastCwl'].includes(k)) {
       const ks = Object.keys(v);
       lines.push(JSON.stringify(k) + ':{');
       ks.forEach((kk, j) => lines.push(JSON.stringify(kk) + ':' + JSON.stringify(v[kk]) + (j < ks.length - 1 ? ',' : '')));
@@ -377,22 +396,30 @@ async function main() {
   const cfg = JSON.parse(await fs.readFile('config.json', 'utf8'));
   let state = {};
   try { state = JSON.parse(await fs.readFile('state.json', 'utf8')); } catch {}
-  for (const k of ['players', 'snap', 'ever', 'roster', 'atk', 'don', 'cwlWars', 'scout', 'lastWar', 'cwlSeasons']) state[k] = state[k] || {};
+  for (const k of ['players', 'snap', 'ever', 'roster', 'atk', 'don', 'cwlWars', 'scout', 'lastWar', 'cwlSeasons', 'lastCwl']) state[k] = state[k] || {};
   state.history = Array.isArray(state.history) ? state.history : [];
   state.log = Array.isArray(state.log) ? state.log : [];
   state.v = 2;
   delete state.cwl;                                  // stary format pamięci CWL
   const result = { v: 2, generatedAt: NOW_ISO, prevSync: state.lastSync || null, clans: {} };
-  let anyOk = false;
+  let prevSync = null;
+  try { prevSync = JSON.parse(await fs.readFile('sync.json', 'utf8')); } catch {}
+  let anyOk = false, allTransient = true;
   if (!KEY) {
     for (const id of Object.keys(cfg.clans)) result.clans[id] = { ok: false, error: 'Brak sekretu COC_API_KEY w ustawieniach repozytorium' };
   } else {
     for (const [id, tag] of Object.entries(cfg.clans)) {
       if (!tag || /^#?X+$/i.test(tag)) { result.clans[id] = { ok: false, error: 'Uzupełnij tag klanu w config.json' }; continue; }
       try { result.clans[id] = await syncClan(id, tag, state); recordWars(id, result.clans[id], state, state.history); await verifyWars(id, tag, state); anyOk = true; }
-      catch (e) { result.clans[id] = { ok: false, tag: normTag(tag), error: e.message }; }
+      catch (e) {
+        if (!e.transient) allTransient = false;
+        // gra niedostępna: zostawiamy ostatnie dobre dane (z oznaczeniem), żeby strona nie pokazała pustego klanu
+        const prev = prevSync && prevSync.clans && prevSync.clans[id];
+        if (e.transient && prev && prev.ok) result.clans[id] = { ...prev, stale: true, staleSince: prev.staleSince || prevSync.generatedAt, error: e.message };
+        else result.clans[id] = { ok: false, tag: normTag(tag), error: e.message };
+      }
       const c = result.clans[id];
-      console.log(id, c.ok ? `OK: ${c.members.length} graczy, wojna: ${c.war ? c.war.state : '-'}, CWL: ${c.cwl ? c.cwl.state : '-'}` : 'BŁĄD: ' + c.error);
+      console.log(id, c.stale ? `NIEDOSTĘPNE (${c.error}) – zostają dane z ${c.staleSince}` : c.ok ? `OK: ${c.members.length} graczy, wojna: ${c.war ? c.war.state : '-'}, CWL: ${c.cwl ? c.cwl.state : '-'}` : 'BŁĄD: ' + c.error);
     }
   }
   // porządki
@@ -415,6 +442,9 @@ async function main() {
   console.log('Zapytań do API:', calls);
   await fs.writeFile('sync.json', JSON.stringify(result));
   await fs.writeFile('state.json', stateStringify(state));
-  if (!anyOk) process.exitCode = 1;
+  // Czerwony przebieg tylko przy błędzie, który trzeba naprawić (np. klucz, IP, tag).
+  // Chwilowa awaria albo przerwa techniczna w grze nie jest błędem – kolejny przebieg sam pobierze dane.
+  if (!anyOk && !allTransient) process.exitCode = 1;
+  if (!anyOk && allTransient) console.log('Gra chwilowo niedostępna – spróbujemy przy następnym przebiegu.');
 }
 main();
